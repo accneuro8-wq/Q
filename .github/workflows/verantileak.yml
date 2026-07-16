@@ -1,0 +1,81 @@
+name: VerAntiLeak Obfuscation
+run-name: VerAntiLeak ${{ github.event.client_payload.job_id }}
+
+on:
+  repository_dispatch:
+    types: [verantileak_obfuscate]
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  obfuscate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout private repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Download ProGuard
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 \
+            -o /tmp/proguard.zip \
+            https://github.com/Guardsquare/proguard/releases/download/v7.6.1/proguard-7.6.1.zip
+          unzip -q /tmp/proguard.zip -d /tmp
+          chmod +x /tmp/proguard-7.6.1/bin/proguard.sh
+
+      - name: Obfuscate JAR
+        shell: bash
+        env:
+          INPUT_PATH: ${{ github.event.client_payload.input_path }}
+          OUTPUT_NAME: ${{ github.event.client_payload.output_name }}
+        run: |
+          set -euo pipefail
+          test -f "$INPUT_PATH"
+          mkdir -p result
+          cat > /tmp/proguard.pro <<EOF
+          -injars '$INPUT_PATH'
+          -outjars 'result/$OUTPUT_NAME'
+          -dontshrink
+          -dontoptimize
+          -dontpreverify
+          -dontwarn
+          -ignorewarnings
+          -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,Exceptions,SourceFile,LineNumberTable
+          -adaptclassstrings
+          -adaptresourcefilecontents **.json,**.toml,META-INF/services/**
+          -keepclasseswithmembers public class * {
+              public static void main(java.lang.String[]);
+          }
+          -keepclassmembers enum * {
+              public static **[] values();
+              public static ** valueOf(java.lang.String);
+          }
+          -keepclassmembers class * implements java.io.Serializable {
+              static final long serialVersionUID;
+              private static final java.io.ObjectStreamField[] serialPersistentFields;
+              private void writeObject(java.io.ObjectOutputStream);
+              private void readObject(java.io.ObjectInputStream);
+              java.lang.Object writeReplace();
+              java.lang.Object readResolve();
+          }
+          EOF
+          /tmp/proguard-7.6.1/bin/proguard.sh @/tmp/proguard.pro
+          test -s "result/$OUTPUT_NAME"
+
+      - name: Upload protected JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: verantileak-${{ github.event.client_payload.job_id }}
+          path: result/${{ github.event.client_payload.output_name }}
+          if-no-files-found: error
+          retention-days: 1
